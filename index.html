@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Promocje - test</title>
+<style>
+  body { font-family: sans-serif; background: #111; color: #ddd; padding: 1rem; max-width: 700px; margin: 0 auto; }
+  h1 { font-size: 1.2rem; color: #fff; margin-bottom: 0.3rem; }
+  .date { font-size: 13px; color: #888; margin-bottom: 1.5rem; }
+  h2 { font-size: 1rem; color: #f90; border-bottom: 1px solid #333; padding-bottom: 4px; margin-top: 1.5rem; }
+  .game { padding: 10px 0; border-bottom: 1px solid #222; }
+  .game a { color: #7cf; text-decoration: none; font-weight: bold; font-size: 15px; }
+  .game a:hover { text-decoration: underline; }
+  .game .desc { font-size: 13px; color: #aaa; margin-top: 3px; }
+  .game .meta { font-size: 12px; color: #666; margin-top: 2px; }
+  .badge { display: inline-block; background: #1a6e1a; color: #6f6; font-size: 11px; padding: 1px 6px; border-radius: 3px; margin-left: 6px; }
+  .badge.disc { background: #1a3a6e; color: #6af; }
+  .status { font-size: 13px; color: #888; padding: 8px 0; }
+  .error { color: #f66; font-size: 13px; }
+  .section { margin-bottom: 2rem; }
+</style>
+</head>
+<body>
+
+<h1>Promocje dnia</h1>
+<div class="date" id="dateStr"></div>
+
+<div class="section">
+  <h2>🎮 Epic Games Store — darmowe gry</h2>
+  <div id="epicList"><div class="status">Pobieranie...</div></div>
+</div>
+
+<div class="section">
+  <h2>🛒 Steam — duże obniżki (AAA/AA)</h2>
+  <div id="steamList"><div class="status">Pobieranie...</div></div>
+</div>
+
+<script>
+// Data
+const now = new Date();
+const days = ['niedziela','poniedziałek','wtorek','środa','czwartek','piątek','sobota'];
+document.getElementById('dateStr').textContent =
+  days[now.getDay()] + ', ' +
+  now.getDate() + '.' + String(now.getMonth()+1).padStart(2,'0') + '.' + now.getFullYear();
+
+// ─────────────────────────────────────────
+// EPIC — oficjalne GraphQL API (publiczne, bez klucza)
+// ─────────────────────────────────────────
+async function fetchEpic() {
+  const el = document.getElementById('epicList');
+  try {
+    const url = 'https://store-site-backend-static.ak.epicgames.com/freeGamesPromotions?locale=pl&country=PL&allowCountries=PL';
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+
+    const games = data?.data?.Catalog?.searchStore?.elements ?? [];
+    const free = games.filter(g => {
+      const promo = g.promotions?.promotionalOffers?.[0]?.promotionalOffers?.[0];
+      return promo && g.price?.totalPrice?.discountPrice === 0;
+    });
+
+    if (!free.length) {
+      el.innerHTML = '<div class="status">Brak darmowych gier w tej chwili.</div>';
+      return;
+    }
+
+    el.innerHTML = free.map(g => {
+      const slug = g.catalogNs?.mappings?.[0]?.pageSlug || g.urlSlug || '';
+      const url = slug ? `https://store.epicgames.com/pl/p/${slug}` : 'https://store.epicgames.com/pl/free-games';
+      const origPrice = g.price?.totalPrice?.originalPrice;
+      const origStr = origPrice ? ' (normalnie ' + (origPrice/100).toFixed(2) + ' zł)' : '';
+      const endDate = g.promotions?.promotionalOffers?.[0]?.promotionalOffers?.[0]?.endDate;
+      const endStr = endDate ? ' · do ' + new Date(endDate).toLocaleDateString('pl-PL') : '';
+      return `<div class="game">
+        <a href="${url}" target="_blank">${g.title}</a>
+        <span class="badge">GRATIS</span>
+        <div class="desc">${g.description?.slice(0,120) ?? ''}${g.description?.length > 120 ? '...' : ''}</div>
+        <div class="meta">${origStr}${endStr}</div>
+      </div>`;
+    }).join('');
+  } catch(e) {
+    el.innerHTML = `<div class="error">Błąd Epic API: ${e.message}<br>
+    <small>Możliwe że przeglądarka blokuje CORS przy otwieraniu lokalnie. Sprawdź na serwerze.</small></div>`;
+  }
+}
+
+// ─────────────────────────────────────────
+// STEAM — Featured Deals API (publiczne, bez klucza)
+// Filtr: cena oryginalna >= 1000 groszy (~10 USD), zniżka >= 40%
+// Używamy steamspy + steam featured — CORS proxy potrzebny lokalnie
+// ─────────────────────────────────────────
+async function fetchSteam() {
+  const el = document.getElementById('steamList');
+
+  // Steam featured categories — zwraca top deals
+  // UWAGA: Steam blokuje CORS dla bezpośrednich zapytań z przeglądarki
+  // Na serwerze PHP będzie działać bez problemu przez curl/file_get_contents
+  // Lokalnie próbujemy przez allorigins proxy
+  try {
+    const steamUrl = 'https://store.steampowered.com/api/featuredcategories/?cc=pl&l=polish';
+    const proxyUrl = 'https://api.allorigins.win/get?url=' + encodeURIComponent(steamUrl);
+
+    const res = await fetch(proxyUrl);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const wrapper = await res.json();
+    const data = JSON.parse(wrapper.contents);
+
+    // Zbierz gry z sekcji "specials" (duże wyprzedaże)
+    const specials = data?.specials?.items ?? [];
+
+    // Filtr: cena oryginalna >= 1000 groszy (10 zł) i zniżka >= 40%
+    // Próg 100 zł = ~100 PLN — Steam zwraca w groszach w PLN gdy cc=pl
+    const MIN_ORIG_PRICE = 10000; // 100 zł w groszach
+    const MIN_DISC = 40;
+
+    const filtered = specials.filter(g => {
+      return g.original_price >= MIN_ORIG_PRICE && g.discount_percent >= MIN_DISC;
+    }).slice(0, 10);
+
+    if (!filtered.length) {
+      el.innerHTML = '<div class="status">Brak pasujących promocji (min. 100 zł / -40%).</div>';
+      return;
+    }
+
+    el.innerHTML = filtered.map(g => {
+      const origPln = (g.original_price / 100).toFixed(2);
+      const finalPln = (g.final_price / 100).toFixed(2);
+      const storeUrl = `https://store.steampowered.com/app/${g.id}`;
+      return `<div class="game">
+        <a href="${storeUrl}" target="_blank">${g.name}</a>
+        <span class="badge disc">-${g.discount_percent}%</span>
+        <div class="meta">${origPln} zł → <strong style="color:#6f6">${finalPln} zł</strong></div>
+      </div>`;
+    }).join('');
+
+  } catch(e) {
+    el.innerHTML = `<div class="error">Błąd Steam API: ${e.message}<br>
+    <small>CORS proxy niedostępny lub Steam zmienił API. Na serwerze PHP zadziała bez problemu.</small></div>`;
+  }
+}
+
+fetchEpic();
+fetchSteam();
+</script>
+</body>
+</html>
